@@ -76,7 +76,7 @@ struct LinkReport {
     int addresses = 0;
     int distinctSlots = 0;
     int epochsCovered = 0;
-    int slotsBridgingAddresses = 0;   // a payload seen under two addresses (address rotated, payload did not)
+    int slotsBridgingAddresses = 0;   // a payload seen under two addresses of one medium (address rotated, payload did not)
     int addressesBridgingEpochs = 0;  // an address seen across two epochs (payload rotated, address did not)
     int trails = 0;                   // connected components of the (address, slot) graph
     int longestTrailEpochs = 0;       // the longest span an observer can follow one device

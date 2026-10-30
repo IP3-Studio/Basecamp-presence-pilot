@@ -171,6 +171,31 @@ int main()
         CHECK(r.longestTrailEpochs == 1);
     }
 
+    // The same beacon on the radio and on the network (BOTH mode) is one device
+    // carried twice: trails join, the slot-bridge count stays at zero.
+    {
+        Key32 seed{}; randomBytes(seed.data(), seed.size());
+        const auto slots = beaconSlots(seed, {}, 42);
+        std::vector<Observation> obs;
+        Addr6 radio{{0x7e, 0x11, 0x22, 0x33, 0x44, 0x55}};
+        Addr6 net{{0xe0, 0x32, 0x26, 0x00, 0x00, 0x00}};
+        for (int i = 0; i < 8; ++i) {
+            Observation o; o.t = 42 * 60 + i * 5; o.addr = radio; o.slot = slots[size_t(i % 4)]; o.viaNetwork = false; obs.push_back(o);
+        }
+        for (int i = 0; i < 4; ++i) {
+            Observation o; o.t = 42 * 60 + 3; o.addr = net; o.slot = slots[size_t(i)]; o.viaNetwork = true; obs.push_back(o);
+        }
+        const LinkReport r = analyse(obs, 60);
+        CHECK(r.slotsBridgingAddresses == 0);
+        CHECK(r.addressesBridgingEpochs == 0);
+        CHECK(r.trails == 1);
+        CHECK(r.addresses == 2);
+        // A real rotation inside the same medium still counts.
+        Addr6 radio2{{0x7e, 0x99, 0x22, 0x33, 0x44, 0x55}};
+        Observation o; o.t = 42 * 60 + 50; o.addr = radio2; o.slot = slots[0]; o.viaNetwork = false; obs.push_back(o);
+        CHECK(analyse(obs, 60).slotsBridgingAddresses == 1);
+    }
+
     // makeSimDevice records a base cadence separate from the scaled one.
     {
         SimDevice d = makeSimDevice("base");

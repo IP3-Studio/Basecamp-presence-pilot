@@ -401,7 +401,9 @@ The analysis builds a graph with addresses and slot values as nodes and one edge
 per observation, then reports: slots seen under more than one address (payload
 bridging an address change), addresses seen in more than one epoch (address
 bridging a payload change), the connected components (trails: what a passive
-receiver can link together), and the longest trail in epochs and seconds. The
+receiver can link together), and the longest trail in epochs and seconds. Bridges
+are counted within one medium: the same slots on the radio and on the network are
+one beacon carried twice, which the trails join and the bridge count ignores. The
 verdict is *unlinkable across epochs* when at least two epochs are covered, both
 bridge counts are zero, and no trail spans more than one epoch. Headcount within
 an epoch is the number of components among observations in that epoch.

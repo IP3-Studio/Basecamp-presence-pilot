@@ -332,7 +332,8 @@ LinkReport analyse(const std::vector<Observation>& obs, int64_t epochSeconds)
     std::vector<int64_t> epochs;
     epochs.reserve(obs.size());
     std::set<int64_t> allEpochs;
-    std::map<int, std::set<int>> addrsPerSlot;
+    std::map<int, std::set<int>> addrsPerSlot;      // radio addresses only
+    std::map<int, std::set<int>> netAddrsPerSlot;   // network pseudo-addresses only
     std::map<int, std::set<int64_t>> epochsPerAddr;
 
     for (const Observation& o : obs) {
@@ -344,13 +345,19 @@ LinkReport analyse(const std::vector<Observation>& obs, int64_t epochSeconds)
         edges.emplace_back(ai, si);
         epochs.push_back(e);
         allEpochs.insert(e);
-        addrsPerSlot[si].insert(ai);
+        (o.viaNetwork ? netAddrsPerSlot : addrsPerSlot)[si].insert(ai);
         epochsPerAddr[ai].insert(e);
     }
     r.addresses = int(addrId.size());
     r.distinctSlots = int(slotId.size());
     r.epochsCovered = int(allEpochs.size());
+    // A slot under two addresses of the same medium is a payload that survived
+    // an address rotation. The same slot on the radio and on the network is one
+    // beacon carried twice, which the trails join but the bridge count ignores.
     for (const auto& kv : addrsPerSlot)
+        if (kv.second.size() > 1)
+            ++r.slotsBridgingAddresses;
+    for (const auto& kv : netAddrsPerSlot)
         if (kv.second.size() > 1)
             ++r.slotsBridgingAddresses;
     for (const auto& kv : epochsPerAddr)
