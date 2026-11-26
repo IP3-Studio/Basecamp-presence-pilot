@@ -126,7 +126,25 @@ Build and test:
 | a C++17 compiler | the native core test, no Nix needed |
 | Python 3 with Pillow | `scripts/make_icon.py` only |
 
-## Install
+## Install from the catalogue (recommended)
+
+Presence pilot is in a signed catalogue that Basecamp can install and update from. See
+<https://roxanneen.github.io/basecamp-apps/>.
+
+1. In Basecamp, open **Package Manager**, then **Manage Repositories**.
+2. Add this address under **Add a repository**:
+
+   ```
+   https://raw.githubusercontent.com/roxanneen/basecamp-apps/main/logos-repo.json
+   ```
+
+3. Install **Presence pilot** from the Package Manager list.
+
+The package is signed by the publisher **thehat**. Its key fingerprint is **`6AB9 AD2D 6E8D FA6D`**. Newer versions of
+Basecamp show this fingerprint and offer **Trust & install**: check that it matches before trusting.
+Full key: `did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6InZTcmo2S2JLellTXzFYdnU4YWNOYzd4SEJreTNjeTEzZmxJNXdjU21JWEUifQ`
+
+## Install by hand
 
 Download the `.lgx` for your platform from the
 [latest release](../../releases/latest):
