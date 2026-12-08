@@ -478,7 +478,7 @@ install, the expected result, the result that falsifies it, and its status as of
 | O1 | A2 | Aligned policy, 3 strangers, 900 s epochs at 60x, run 10 epochs | 0 slot bridges, 0 address bridges, longest trail 1 epoch, trails = 4 per epoch | any bridge, or a trail of 2 epochs | CI asserts the verdict after 2 epochs; 10-epoch run pending |
 | O2 | A2, A10 | Drifting policy, same room | bridges > 0 in both directions; longest trail grows with the ratio of address period to epoch | verdict stays unlinkable | CI asserts the flip; the proportion is unmeasured |
 | O3 | A10 | Fixed policy, same room | trails = number of devices; longest trail = epochs observed | any device splitting into two trails | native core test; UI run pending |
-| O4 | A4, A5 | Two instances (two user directories), exchange a pairing code | each sees the other as present within one epoch; a third instance without the key sees four indistinguishable slots | recognition fails, or the third instance distinguishes the tag slot | simulated friend asserted in CI; two-instance run pending |
+| O4 | A4, A5 | Two instances (two user directories), exchange a pairing code | each sees the other as present within one epoch; a third instance without the key sees four indistinguishable slots | recognition fails, or the third instance distinguishes the tag slot | simulated friend asserted in CI; two-instance recognition passed on `logos.dev` on 4 December 2026 with `delivery_module` 0.4.0 (`tests/two-peer.mjs`); the third-instance check has not been run |
 | O5 | A6 | 0, 1, 2 and 3 contacts | exactly 4 distinct slots per trail per epoch in every case | any trail with a slot count that varies with contacts | pending |
 | O6 | A9 | N strangers, F simulated friends, each policy | headcount = N + F + 1 from the first epoch in which every device has advertised | over-count under drift, or under-count under any policy | native core test; UI run pending |
 | O7 | A11 | Two instances on logos.test, same room code, `Required` | both see network-sourced observations within one epoch; verdict unlinkable; with no mix path the send fails and the panel says so; with `Preferred` it falls back and says so | cross-epoch linkage of a publisher, silent fallback under `Required`, or a beacon arriving later than one epoch after its send | partly exercised on 8 October 2026, one instance, `logos.dev`, `Preferred`: 13 beacons sent, 7 propagated through a three-hop mix path, 4 failed in the retry window, the plain fallback found no peers on the shard; the relay returned the beacon to the sending node. Recognition between two instances and the `Required` fail-closed case remain |
@@ -509,7 +509,10 @@ Basecamps and the testnet, O8 a one-line addition, and O9 a sniffer.
 - **G6. Network twin only partly exercised.** On `logos.dev` with `Preferred`,
   7 of 13 beacons went through the mix and the rest timed out, with the plain
   path reporting no peers on the shard. Two-instance recognition over the
-  network and the `Required` fail-closed case have not been run. On
+  network passed on `logos.dev` on 4 December 2026 with `delivery_module`
+  0.4.0: two isolated instances paired, joined one room, and each saw the
+  other as present from beacons that came over the network
+  (`tests/two-peer.mjs`). The `Required` fail-closed case has not been run. On
   `logos.test` every send is held for an RLN proof, and a node without a
   funded membership (250,000,000 native LEZ units on the testnet, no faucet)
   never sends; the registry module also has to reach the LEZ sequencer, which

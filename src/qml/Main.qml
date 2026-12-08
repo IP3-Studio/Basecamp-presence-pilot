@@ -16,7 +16,7 @@ Item {
     readonly property string radioMode: ready && backend && backend.radioMode ? backend.radioMode : "sim"
     readonly property string addressPolicy: ready && backend && backend.addressPolicy ? backend.addressPolicy : "aligned"
     readonly property string anonymityLevel: ready && backend && backend.anonymityLevel ? backend.anonymityLevel : "Preferred"
-    readonly property string preset: ready && backend && backend.preset ? backend.preset : "logos.test"
+    readonly property string preset: ready && backend && backend.preset ? backend.preset : "logos.dev"
     readonly property string roomCode: ready && backend && backend.roomCode ? backend.roomCode : "lobby"
     readonly property int epochSeconds: ready && backend && backend.epochSeconds !== undefined ? backend.epochSeconds : 900
     readonly property int simSpeed: ready && backend && backend.simSpeed !== undefined ? backend.simSpeed : 60
@@ -568,7 +568,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Text { text: root.noticeText; font.pixelSize: 11; color: root.cAccent; Layout.fillWidth: true; elide: Text.ElideRight }
-            Text { text: "0.1.3 · simulated radio · not audited"; font.pixelSize: 10; color: root.cMuted }
+            Text { text: "0.1.4 · simulated radio · not audited"; font.pixelSize: 10; color: root.cMuted }
         }
     }
 

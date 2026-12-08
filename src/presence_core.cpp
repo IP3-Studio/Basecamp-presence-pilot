@@ -500,4 +500,90 @@ std::vector<Observation> SimRoom::step(int64_t nowMs)
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Delivery node record (ENR)
+
+namespace {
+
+// One RLP item at data[pos]: sets the payload span and whether it is a list,
+// and advances pos past the item. False on a malformed or truncated item.
+bool rlpItem(const Bytes& data, size_t& pos, size_t& start, size_t& len, bool& isList)
+{
+    if (pos >= data.size())
+        return false;
+    const uint8_t b = data[pos];
+    if (b < 0x80) {
+        start = pos; len = 1; isList = false;
+    } else if (b <= 0xb7) {
+        start = pos + 1; len = size_t(b - 0x80); isList = false;
+    } else if (b <= 0xbf || b >= 0xf8) {
+        const size_t nlen = size_t(b <= 0xbf ? b - 0xb7 : b - 0xf7);
+        if (nlen > 4 || pos + 1 + nlen > data.size())
+            return false;
+        len = 0;
+        for (size_t i = 0; i < nlen; ++i)
+            len = (len << 8) | data[pos + 1 + i];
+        start = pos + 1 + nlen; isList = b >= 0xf8;
+    } else {
+        start = pos + 1; len = size_t(b - 0xc0); isList = true;
+    }
+    if (start + len > data.size())
+        return false;
+    pos = start + len;
+    return true;
+}
+
+}  // namespace
+
+bool enrClusterId(const std::string& enr, int& clusterId)
+{
+    std::string b = enr;
+    if (b.rfind("enr:", 0) == 0)
+        b = b.substr(4);
+    while (!b.empty() && b.back() == '=')
+        b.pop_back();
+    for (char& c : b) {
+        if (c == '+') c = '-';
+        else if (c == '/') c = '_';
+    }
+    Bytes raw;
+    if (b.empty() || !base64urlDecode(b, raw))
+        return false;
+    size_t pos = 0, start = 0, len = 0;
+    bool isList = false;
+    if (!rlpItem(raw, pos, start, len, isList) || !isList)
+        return false;
+    const size_t end = start + len;
+    pos = start;
+    // [signature, seq, k1, v1, k2, v2, ...]
+    for (int i = 0; i < 2; ++i)
+        if (!rlpItem(raw, pos, start, len, isList) || pos > end)
+            return false;
+    while (pos < end) {
+        size_t ks, kl, vs, vl;
+        bool kList, vList;
+        if (!rlpItem(raw, pos, ks, kl, kList) || pos > end)
+            return false;
+        if (!rlpItem(raw, pos, vs, vl, vList) || pos > end)
+            return false;
+        const std::string key(raw.begin() + long(ks), raw.begin() + long(ks + kl));
+        if (!kList && !vList && (key == "rs" || key == "rsv") && vl >= 2) {
+            clusterId = (int(raw[vs]) << 8) | int(raw[vs + 1]);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string presetForCluster(int clusterId)
+{
+    switch (clusterId) {
+    case 1: return "twn";
+    case 2: return "logos.test";
+    case 3: return "logos.dev";
+    case 16: return "status";
+    default: return std::string();
+    }
+}
+
 }  // namespace presence

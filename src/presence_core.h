@@ -126,4 +126,14 @@ struct SimRoom {
 
 SimDevice makeSimDevice(const std::string& name);
 
+// ---- delivery node record ------------------------------------------------
+// Reads the cluster id from a node's ENR ("enr:" + base64url RLP), as
+// delivery_module getNodeInfo("ENR") returns it. Waku keeps it in the first
+// two bytes (big endian) of the "rs" or "rsv" shard field. False if the
+// record does not parse or carries neither field.
+bool enrClusterId(const std::string& enr, int& clusterId);
+// The delivery preset that runs on a cluster id, or "" if none is known:
+// 1 twn, 2 logos.test, 3 logos.dev, 16 status.
+std::string presetForCluster(int clusterId);
+
 }  // namespace presence

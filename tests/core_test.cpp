@@ -202,6 +202,43 @@ int main()
         CHECK(d.advBaseMs >= 800 && d.advBaseMs <= 1310 && d.advIntervalMs == d.advBaseMs);
     }
 
+    // enrClusterId reads the cluster from the "rs" shard field of a node
+    // record. These two are real logos.dev records (cluster 3) seen in a live
+    // run on 4 Dec 2026.
+    {
+        int c = -1;
+        CHECK(enrClusterId("enr:-JO4QHZT1fnFuTWB0_lE9qAccPo-5YPrAe_IFXPJumdrcg__NVmaUH8f_FZQWbYU3QXf6u1YLw9QodM5j_udTgmj4GEBgmlkgnY0gnJzkwADCAAAAAEAAgADAAQABQAGAAeJc2VjcDI1NmsxoQMZsvBPto7MzmCyXlOLMw-C0OQd-9lpzQ9qGSEuAZ0rp4V3YWt1Mi0", c));
+        CHECK(c == 3);
+        c = -1;
+        CHECK(enrClusterId("enr:-Ka4QJF5jcrdXy-IzgTq_HoN_bOiHYVbhpfKJSHROIxu9wufS2xx0jsH6Y2qzOIEkgqxiY-HShtYV5X8wSHNivrmOlsEgmlkgnY0im11bHRpYWRkcnOAgnJzkwADCAAAAAEAAgADAAQABQAGAAeJc2VjcDI1NmsxoQLg7wo78niyS8HxiUMNGWqxlKA-mP0zDGZRsoW8293QyIN0Y3CC0leFd2FrdTIt", c));
+        CHECK(c == 3);
+        CHECK(presetForCluster(3) == "logos.dev");
+        CHECK(presetForCluster(2) == "logos.test");
+        CHECK(presetForCluster(99).empty());
+        // A hand-built record on cluster 2: [sig, seq, "id","v4", "rs", 00 02 01 00 00].
+        Bytes rec;
+        Bytes body;
+        body.push_back(0x80);                       // empty signature
+        body.push_back(0x01);                       // seq 1
+        body.push_back(0x82); body.push_back('i'); body.push_back('d');
+        body.push_back(0x82); body.push_back('v'); body.push_back('4');
+        body.push_back(0x82); body.push_back('r'); body.push_back('s');
+        body.push_back(0x85); body.push_back(0x00); body.push_back(0x02); body.push_back(0x01); body.push_back(0x00); body.push_back(0x00);
+        rec.push_back(uint8_t(0xc0 + body.size()));
+        rec.insert(rec.end(), body.begin(), body.end());
+        c = -1;
+        CHECK(enrClusterId("enr:" + base64url(rec.data(), rec.size()), c));
+        CHECK(c == 2);
+        // Garbage and truncated records are refused.
+        CHECK(!enrClusterId("", c));
+        CHECK(!enrClusterId("enr:", c));
+        CHECK(!enrClusterId("enr:!!!", c));
+        CHECK(!enrClusterId("enr:" + base64url(rec.data(), rec.size() - 3), c));
+        // A record with no shard field has no cluster to report.
+        Bytes bare{0xc6, 0x80, 0x01, 0x82, 'i', 'd', 0x80};
+        CHECK(!enrClusterId("enr:" + base64url(bare.data(), bare.size()), c));
+    }
+
     if (failures == 0)
         std::printf("core_test: all checks passed\n");
     else

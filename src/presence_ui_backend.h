@@ -5,6 +5,9 @@
 #include "presence_core.h"
 
 #include <QElapsedTimer>
+#include <QHash>
+#include <QList>
+#include <QQueue>
 #include <QSet>
 #include <QString>
 #include <QTimer>
@@ -78,11 +81,23 @@ private:
     // network (delivery_module)
     QString topic() const;
     void ensureDelivery(std::function<void(bool ok, QString detail)> done);
-    void subscribeRoom();
     void publishBeacon();
+    void sendBeacon(const QByteArray& payload, int attemptsLeft);
     void handleNetworkMessage(const QByteArray& payload);
     void setNet(const QString& state, const QString& info);
     void teardownNetwork();
+    void startBootstrap();
+    void createNode(int bg);
+    void checkNodeNetwork(int bg);
+    void startNode(int bg);
+    void confirmRunning(int bg, const QString& why, int attemptsLeft);
+    void finishBootstrap(bool ok, const QString& detail);
+    QString networkNote() const;
+    enum class SendEvent { Propagated, Sent, NotStored, Failed };
+    void sendEvent(const QString& hash, SendEvent kind, const QString& error = QString());
+    void rememberSent(const QString& hash);
+    void sendFailed(const QString& reason, bool final);
+    void subscribeRoom(int attemptsLeft);
 
     // derived state for the view
     void updateBeacon();
@@ -115,7 +130,23 @@ private:
     bool m_deliveryReady = false;
     bool m_subscribed = false;
     bool m_nodeOwnedElsewhere = false;
+    bool m_nodeCreatedHere = false;      // a createNode from this module succeeded
+    bool m_bootstrapping = false;        // createNode/start in flight
+    bool m_createAnswered = false;       // this attempt's createNode has answered
+    bool m_awaitingNodeStarted = false;  // start dispatched, nodeStarted not yet seen
+    bool m_foreignNodeMade = false;      // test hook PRESENCE_TEST_FOREIGN_NODE used
+    int m_bootGen = 0;                   // bumps per setup attempt; stale answers are dropped
+    QString m_networkNote;               // set when an adopted node is on another network
+    QList<std::function<void(bool, QString)>> m_readyWaiters;
     int m_netGen = 0;
     qint64 m_lastPublishedEpoch = -1;
     QSet<QString> m_ownPayloadHashes;
+    // delivery message hashes of our own sends (0.4 keys events by these),
+    // bounded oldest-first through m_sentOrder
+    QSet<QString> m_sentHashes;
+    QQueue<QString> m_sentOrder;
+    // events for hashes not known yet, replayed when the send reply names them
+    struct EarlyEvents { QList<SendEvent> kinds; QString error; };
+    QHash<QString, EarlyEvents> m_earlyEvents;
+    QQueue<QString> m_earlyOrder;
 };

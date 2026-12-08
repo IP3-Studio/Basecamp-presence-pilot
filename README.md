@@ -91,7 +91,7 @@ Releases are published as:
 On Linux, `chmod +x` the AppImage and run it. There is currently no macOS
 Intel build, so Intel Macs need to build Basecamp from source.
 
-This app is developed against Basecamp 0.3.x (verified on 0.3.0).
+This app is developed against Basecamp 0.4.x (verified on 0.4.0). Version 0.1.4 and later need `delivery_module` 0.4.0 or later for NETWORK mode.
 
 ## Dependencies
 
@@ -99,8 +99,10 @@ Runtime:
 
 | Dependency | Needed for | How it is declared |
 |---|---|---|
-| Basecamp 0.3.x | everything | host application |
-| `delivery_module` >= 0.3.0 | NETWORK mode only | `optional_dependencies` in [metadata.json](metadata.json) |
+| Basecamp 0.4.x | everything | host application |
+| `delivery_module` >= 0.4.0 | NETWORK mode only | `optional_dependencies` in [metadata.json](metadata.json) |
+
+`delivery_module` 0.4.0 needs `rln_module` installed and loaded too, on either preset.
 
 `delivery_module` is optional on purpose: Basecamp loads Presence without it,
 and the simulated room, the observer view and pairing all work offline. For
@@ -109,9 +111,12 @@ repository, about 96 MB) and load it. Two presets are offered. `logos.test`
 rate-limits every send with an RLN proof, which needs a funded membership on
 the LEZ testnet (no faucet; see the Logos journey "Run a delivery node with
 RLN"); without one every send fails after its retry window. `logos.dev` has
-no rate-limit gate and is where the network twin was first exercised. The anonymity level is fixed when the
+no rate-limit gate and is the default. If you chose `logos.test` earlier, that
+choice is kept, and a failed send on it says that `logos.test` needs an RLN
+membership. The anonymity level is fixed when the
 delivery node is created, so if another app (Chat) created the node first its
-level applies and the UI says so.
+level applies and the UI says so. If that node is on a different network
+from the Presence preset, the UI names the network it is on.
 
 The package bundles its own support libraries (`libcrypto`, `libssl`,
 `libboost_system`) through the module builder. The module's own cryptography

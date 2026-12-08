@@ -16,6 +16,9 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 
 using presence::Contact;
@@ -31,6 +34,59 @@ const int kObservationCap = 8000;
 const int kObservationRows = 40;
 const int kHeartbeatMs = 60000;  // one per minute: inside an RLN epoch quota on logos.test
 const int kPeersMax = 12;
+const int kNodeStartWaitMs = 30000;  // then ask the node if nodeStarted never arrives
+const int kConnectTimeoutMs = 45000; // createNode not answered at all
+const int kSubscribeAttempts = 5;
+const int kRunningChecks = 5;        // IsRunning polls after a failed or silent start
+const int kRetryMs = 3000;
+const int kSendAttempts = 10;      // a refused beacon is retried every kRetryMs
+const int kEarlyEventsMax = 64;    // send events held until their hash is known
+const int kSentHashesMax = 256;    // hashes of our own sends still awaiting an event
+
+// Test-only hook, never set in Basecamp. PRESENCE_SETTINGS_INI points the
+// settings at an ini file instead of the platform store. tests/two-peer.mjs
+// sets it so its instances neither read nor write the user's own Presence
+// settings (on macOS QSettings ignores HOME). Unset, nothing changes.
+std::unique_ptr<QSettings> openSettings()
+{
+    const QString ini = qEnvironmentVariable("PRESENCE_SETTINGS_INI");
+    if (!ini.isEmpty())
+        return std::make_unique<QSettings>(ini, QSettings::IniFormat);
+    return std::make_unique<QSettings>(kSettingsOrg, kSettingsApp);
+}
+
+// A reason from delivery_module, trimmed and ended with a full stop so that
+// more text can follow it.
+QString sentence(const QString& reason, int max = 160)
+{
+    QString r = reason.trimmed().left(max);
+    if (r.isEmpty())
+        r = QStringLiteral("no reason given");
+    if (!r.endsWith(QLatin1Char('.')))
+        r += QLatin1Char('.');
+    return r;
+}
+
+// Network setup lines, written to stderr for the host log.
+// Test-only hook, never set in Basecamp: the standalone dev host does not keep
+// the UI host's stderr, so tests/two-peer.mjs sets PRESENCE_TEST_LOG to a file
+// and these lines are appended there as well.
+void netLog(const char* fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    std::fprintf(stderr, "presence_ui: %s\n", buf);
+    std::fflush(stderr);
+    const QString path = qEnvironmentVariable("PRESENCE_TEST_LOG");
+    if (!path.isEmpty()) {
+        QFile f(path);
+        if (f.open(QIODevice::Append | QIODevice::Text))
+            f.write(QByteArray("presence_ui: ") + buf + '\n');
+    }
+}
 
 QString slotHex(const Slot16& s) { return QString::fromStdString(presence::hex(s.data(), s.size())); }
 QString addrHex(const presence::Addr6& a)
@@ -253,7 +309,7 @@ void PresenceUiBackend::applyRadioMode(QString mode)
     if (m == radioMode())
         return;
     setRadioMode(m);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("radioMode"), m);
+    openSettings()->setValue(QStringLiteral("radioMode"), m);
     if (!networkWanted() && networkState() != QLatin1String("offline"))
         teardownNetwork();
     if (networkWanted() && networkState() == QLatin1String("offline"))
@@ -272,7 +328,7 @@ void PresenceUiBackend::applyRoomCode(QString code)
     if (wasUp)
         teardownNetwork();
     setRoomCode(c);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("roomCode"), c);
+    openSettings()->setValue(QStringLiteral("roomCode"), c);
     if (wasUp)
         connectNetwork();
     updateStatus();
@@ -284,7 +340,7 @@ void PresenceUiBackend::applyEpochSeconds(int seconds)
     if (s == epochSeconds())
         return;
     setEpochSeconds(s);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("epochSeconds"), s);
+    openSettings()->setValue(QStringLiteral("epochSeconds"), s);
     rebuildRoom();
     updateBeacon();
     resetLog(QStringLiteral("Epoch length changed; the observer log starts again."));
@@ -297,7 +353,7 @@ void PresenceUiBackend::applySimSpeed(int factor)
     if (f == simSpeed())
         return;
     setSimSpeed(f);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("simSpeed"), f);
+    openSettings()->setValue(QStringLiteral("simSpeed"), f);
     rebuildRoom();
     resetLog(QString());
     updateStatus();
@@ -309,7 +365,7 @@ void PresenceUiBackend::applySimPeers(int count)
     if (c == simPeers())
         return;
     setSimPeers(c);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("simPeers"), c);
+    openSettings()->setValue(QStringLiteral("simPeers"), c);
     rebuildRoom();
     resetLog(QString());
     updateStatus();
@@ -322,7 +378,7 @@ void PresenceUiBackend::applyAddressPolicy(QString policy)
     if (!presence::addressPolicyFromName(s, p) || QString::fromStdString(s) == addressPolicy())
         return;
     setAddressPolicy(QString::fromStdString(s));
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("addressPolicy"), addressPolicy());
+    openSettings()->setValue(QStringLiteral("addressPolicy"), addressPolicy());
     rebuildRoom();
     resetLog(QStringLiteral("Address policy changed; the observer log starts again."));
     updateStatus();
@@ -336,7 +392,7 @@ void PresenceUiBackend::applyAnonymityLevel(QString level)
     if (l == anonymityLevel())
         return;
     setAnonymityLevel(l);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("anonymityLevel"), l);
+    openSettings()->setValue(QStringLiteral("anonymityLevel"), l);
     if (m_deliveryReady)
         say(QStringLiteral("The anonymity level is fixed when the node is created. Restart Basecamp for it to apply."));
     updateStatus();
@@ -350,7 +406,7 @@ void PresenceUiBackend::applyPreset(QString preset)
     if (p == this->preset())
         return;
     setPreset(p);
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("preset"), p);
+    openSettings()->setValue(QStringLiteral("preset"), p);
     if (m_deliveryReady)
         say(QStringLiteral("The network preset is fixed when the node is created. Restart Basecamp for it to apply."));
     updateStatus();
@@ -566,7 +622,8 @@ void PresenceUiBackend::saveContacts()
 
 void PresenceUiBackend::loadSettings()
 {
-    QSettings s(kSettingsOrg, kSettingsApp);
+    const auto settings = openSettings();
+    QSettings& s = *settings;
     setEpochSeconds(qBound(10, s.value(QStringLiteral("epochSeconds"), 900).toInt(), 3600));
     setSimSpeed(qBound(1, s.value(QStringLiteral("simSpeed"), 60).toInt(), 600));
     setSimPeers(qBound(0, s.value(QStringLiteral("simPeers"), 3).toInt(), kPeersMax));
@@ -576,8 +633,10 @@ void PresenceUiBackend::loadSettings()
     setRoomCode(cleanRoom(s.value(QStringLiteral("roomCode"), QStringLiteral("lobby")).toString()));
     const QString lvl = s.value(QStringLiteral("anonymityLevel"), QStringLiteral("Preferred")).toString();
     setAnonymityLevel(lvl == QLatin1String("None") || lvl == QLatin1String("Required") ? lvl : QStringLiteral("Preferred"));
-    const QString pre = s.value(QStringLiteral("preset"), QStringLiteral("logos.test")).toString();
-    setPreset(pre == QLatin1String("logos.dev") ? pre : QStringLiteral("logos.test"));
+    // logos.dev by default: logos.test needs an RLN membership for every send.
+    // A user who picked logos.test keeps it.
+    const QString pre = s.value(QStringLiteral("preset"), QStringLiteral("logos.dev")).toString();
+    setPreset(pre == QLatin1String("logos.test") ? pre : QStringLiteral("logos.dev"));
     // The radio always starts simulated: joining the testnet is a click, not a default.
     setRadioMode(QStringLiteral("sim"));
 }
@@ -615,55 +674,304 @@ void PresenceUiBackend::ensureDelivery(std::function<void(bool, QString)> done)
         m_eventsArmed = true;
         modules().delivery_module.onMessageReceived(
             [this](const QString&, const QString& contentTopic, QByteArray payload,
-                   const QString&, qlonglong) {
+                   const QString& source, qlonglong) {
+                // "history" is a Store catch-up replay of something published
+                // earlier. A beacon says "here now", so only live ones count;
+                // anyone still here sends a fresh one within a minute.
+                if (source == QLatin1String("history"))
+                    return;
                 if (m_subscribed && contentTopic == topic())
                     handleNetworkMessage(payload);
             });
         modules().delivery_module.onConnectionStateChanged(
             [this](const QString& status, qlonglong) {
                 if (networkState() != QLatin1String("offline"))
-                    setNetworkInfo(QStringLiteral("Node: %1").arg(status));
+                    setNetworkInfo(QStringLiteral("Node: %1").arg(status) + networkNote());
             });
-        modules().delivery_module.onMessageError(
-            [this](const QString&, const QString&, const QString& error, qlonglong) {
-                if (networkState() != QLatin1String("offline"))
-                    setNetworkInfo(QStringLiteral("Send failed: %1").arg(error.left(120)));
-            });
+        // delivery_module 0.4 keys every send event by the message hash that
+        // sendAsync returned. The events reach every module on the node, and
+        // one can arrive before the sendAsync reply that names its hash, so
+        // events for hashes not known yet are held (bounded) and replayed.
+        modules().delivery_module.onMessagePropagated(
+            [this](const QString& messageHash, qlonglong) { sendEvent(messageHash, SendEvent::Propagated); });
         modules().delivery_module.onMessageSent(
-            [this](const QString&, const QString&, qlonglong) {
-                if (networkState() == QLatin1String("connected"))
-                    setNetworkInfo(QStringLiteral("Beacon published on %1 (anonymity: %2)")
-                                       .arg(roomCode(), m_nodeOwnedElsewhere ? QStringLiteral("set by another module") : anonymityLevel()));
+            [this](const QString& messageHash, qlonglong) { sendEvent(messageHash, SendEvent::Sent); });
+        modules().delivery_module.onMessageError(
+            [this](const QString& messageHash, const QString& kind, const QString& error, qlonglong) {
+                sendEvent(messageHash, kind == QLatin1String("NotStored") ? SendEvent::NotStored : SendEvent::Failed, error);
+            });
+        // start() only dispatches; the node is usable once nodeStarted fires.
+        // Subscribing or sending before that fails ("node is not started").
+        modules().delivery_module.onNodeStarted(
+            [this](bool success, const QString& message, qlonglong) {
+                if (!m_awaitingNodeStarted)
+                    return;
+                m_awaitingNodeStarted = false;
+                const int bg = m_bootGen;
+                if (success)
+                    finishBootstrap(true, QString());
+                else
+                    // Another module may be starting the same node right now
+                    // ("a start is in progress"): look before giving up.
+                    confirmRunning(bg, message, kRunningChecks);
             });
     }
     if (m_deliveryReady) {
         done(true, QString());
         return;
     }
-    // createNode rejects duplicates and start is not idempotent: another
-    // consumer (the Chat app) may already own the node, with its own anonymity
-    // level. Both results are tolerated; subscribe is the call that must work.
-    // No logLevel key: delivery 0.3.x rejects unknown options outright
-    // ("Unrecognized configuration option(s) found: logLevel").
+    m_readyWaiters.append(std::move(done));
+    if (m_bootstrapping)
+        return;
+    startBootstrap();
+}
+
+void PresenceUiBackend::startBootstrap()
+{
+    m_bootstrapping = true;
+    m_createAnswered = false;
+    m_awaitingNodeStarted = false;
+    m_networkNote.clear();
+    const int bg = ++m_bootGen;
+    // Nothing at all from delivery_module: give up so a later Connect retries.
+    QTimer::singleShot(kConnectTimeoutMs, &m_tick, [this, bg]() {
+        if (bg == m_bootGen && m_bootstrapping && !m_createAnswered) {
+            netLog("delivery_module did not answer createNode");
+            finishBootstrap(false, QStringLiteral("The delivery module is not responding. Is delivery_module installed and loaded?"));
+        }
+    });
+
+    // Test-only hook, never set in Basecamp: tests/two-peer.mjs sets
+    // PRESENCE_TEST_FOREIGN_NODE to a preset so a node is created first, as if
+    // another app had made it, to exercise the adopt path below.
+    const QString foreign = qEnvironmentVariable("PRESENCE_TEST_FOREIGN_NODE");
+    if (!foreign.isEmpty() && !m_foreignNodeMade) {
+        m_foreignNodeMade = true;
+        const QString fcfg = QStringLiteral("{\"mode\":\"Core\",\"preset\":\"%1\"}").arg(foreign);
+        netLog("test hook creates a node on %s first", qPrintable(foreign));
+        modules().delivery_module.createNodeAsync(fcfg, [this, bg](LogosResult r) {
+            netLog("test hook createNode: %s", r.success ? "ok" : qPrintable(r.getError()));
+            if (bg == m_bootGen)
+                createNode(bg);
+        });
+        return;
+    }
+    createNode(bg);
+}
+
+void PresenceUiBackend::createNode(int bg)
+{
+    // The anonymity level and preset are fixed at createNode. Another consumer
+    // (Chat, OneSecret, Chess) may already have created the node with its own
+    // settings; createNode then answers "Context already initialized" and the
+    // node is adopted as it is.
+    // No logLevel key: delivery 0.3.x rejects unknown options outright.
     const QString cfg = QStringLiteral(
         "{\"mode\":\"Core\",\"preset\":\"%1\","
         "\"messagingOverrides\":{\"anonymityLevel\":\"%2\"}}").arg(preset(), anonymityLevel());
-    modules().delivery_module.createNodeAsync(cfg, [this, done](LogosResult created) {
-        m_nodeOwnedElsewhere = !created.success;
-        modules().delivery_module.startAsync([this, done](LogosResult) {
-            m_deliveryReady = true;
-            done(true, QString());
+    modules().delivery_module.createNodeAsync(cfg, [this, bg](LogosResult created) {
+        if (created.success)
+            m_nodeCreatedHere = true;  // even if this attempt was abandoned
+        if (bg != m_bootGen || !m_bootstrapping)
+            return;
+        m_createAnswered = true;
+        if (created.success) {
+            netLog("created the delivery node on %s", qPrintable(preset()));
+            m_nodeOwnedElsewhere = false;
+            startNode(bg);
+            return;
+        }
+        const QString err = created.getError();
+        if (!err.contains(QLatin1String("already initialized"), Qt::CaseInsensitive)) {
+            netLog("createNode failed: %s", qPrintable(err));
+            static const QRegularExpression missing(QStringLiteral("not found|not loaded|unavailable|unknown module|timed? ?out"),
+                                                    QRegularExpression::CaseInsensitiveOption);
+            QString msg = QStringLiteral("Could not create the delivery node: %1").arg(sentence(err));
+            if (err.contains(missing))
+                msg += QStringLiteral(" Is delivery_module installed and loaded?");
+            finishBootstrap(false, msg);
+            return;
+        }
+        m_nodeOwnedElsewhere = !m_nodeCreatedHere;
+        netLog("adopting the existing delivery node (%s)",
+              m_nodeOwnedElsewhere ? "created by another module" : "created earlier by Presence");
+        checkNodeNetwork(bg);
+    });
+}
+
+void PresenceUiBackend::checkNodeNetwork(int bg)
+{
+    // The node keeps the network it was created on. Its record carries the
+    // cluster id, which names the preset.
+    modules().delivery_module.getNodeInfoAsync(QStringLiteral("ENR"), [this, bg](LogosResult r) {
+        if (bg != m_bootGen || !m_bootstrapping)
+            return;
+        int cluster = -1;
+        const std::string enr = r.success ? r.value.toString().toStdString() : std::string();
+        if (!r.success || !presence::enrClusterId(enr, cluster)) {
+            netLog("could not read the adopted node's network: %s",
+                     r.success ? "no cluster id in its record" : qPrintable(r.getError()));
+        } else {
+            const QString net = QString::fromStdString(presence::presetForCluster(cluster));
+            netLog("adopted node is on cluster %d (%s); Presence expects %s",
+                  cluster, net.isEmpty() ? "unknown network" : qPrintable(net), qPrintable(preset()));
+            if (net != preset()) {
+                const QString name = net.isEmpty() ? QStringLiteral("cluster %1").arg(cluster) : net;
+                m_networkNote = QStringLiteral("Another app started the delivery node on %1. Presence expects %2,"
+                                               " so friends on %2 will not see you. Quit the other app and restart Basecamp to fix this.")
+                                    .arg(name, preset());
+                say(m_networkNote);
+            }
+        }
+        startNode(bg);
+    });
+}
+
+void PresenceUiBackend::startNode(int bg)
+{
+    // On a running node start is a no-op that still reports nodeStarted(true);
+    // on a stopped one (an earlier start failed) it starts it.
+    m_awaitingNodeStarted = true;
+    modules().delivery_module.startAsync([this, bg](LogosResult started) {
+        if (bg != m_bootGen || !m_awaitingNodeStarted)
+            return;  // nodeStarted already arrived, or this attempt was dropped
+        if (!started.success) {
+            m_awaitingNodeStarted = false;
+            confirmRunning(bg, started.getError(), kRunningChecks);
+            return;
+        }
+        // Dispatched. If nodeStarted is lost, ask the node directly.
+        QTimer::singleShot(kNodeStartWaitMs, &m_tick, [this, bg]() {
+            if (bg != m_bootGen || !m_awaitingNodeStarted)
+                return;
+            m_awaitingNodeStarted = false;
+            confirmRunning(bg, QStringLiteral("no answer from the node"), kRunningChecks);
         });
     });
 }
 
+void PresenceUiBackend::confirmRunning(int bg, const QString& why, int attemptsLeft)
+{
+    modules().delivery_module.getNodeInfoAsync(QStringLiteral("IsRunning"), [this, bg, why, attemptsLeft](LogosResult r) {
+        if (bg != m_bootGen || !m_bootstrapping)
+            return;
+        if (r.success && r.value.toString() == QLatin1String("true")) {
+            finishBootstrap(true, QString());
+            return;
+        }
+        if (attemptsLeft > 1) {
+            QTimer::singleShot(kRetryMs, &m_tick, [this, bg, why, attemptsLeft]() {
+                if (bg == m_bootGen && m_bootstrapping)
+                    confirmRunning(bg, why, attemptsLeft - 1);
+            });
+            return;
+        }
+        netLog("the delivery node did not start: %s", qPrintable(why));
+        finishBootstrap(false, QStringLiteral("The delivery node did not start: %1").arg(sentence(why)));
+    });
+}
+
+void PresenceUiBackend::finishBootstrap(bool ok, const QString& detail)
+{
+    m_bootstrapping = false;
+    m_awaitingNodeStarted = false;
+    ++m_bootGen;  // late answers from this attempt are ignored
+    m_deliveryReady = ok;
+    const auto waiters = m_readyWaiters;
+    m_readyWaiters.clear();
+    const QString d = ok ? detail : detail + networkNote();
+    for (const auto& w : waiters)
+        w(ok, d);
+}
+
+QString PresenceUiBackend::networkNote() const
+{
+    return m_networkNote.isEmpty() ? QString() : QStringLiteral(" ") + m_networkNote;
+}
+
+void PresenceUiBackend::sendEvent(const QString& hash, SendEvent kind, const QString& error)
+{
+    if (!m_sentHashes.contains(hash)) {
+        // Not ours, or ours with the sendAsync reply still on its way.
+        EarlyEvents& e = m_earlyEvents[hash];
+        if (e.kinds.isEmpty())
+            m_earlyOrder.enqueue(hash);
+        e.kinds.append(kind);
+        e.error = error.isEmpty() ? e.error : error;
+        while (m_earlyOrder.size() > kEarlyEventsMax)
+            m_earlyEvents.remove(m_earlyOrder.dequeue());
+        return;
+    }
+    switch (kind) {
+    case SendEvent::Propagated:
+    case SendEvent::Sent:
+        // A beacon is live-only: it has done its job once relay peers hold it
+        // (messagePropagated). messageSent also needs a store node to confirm,
+        // which a beacon does not need, so either counts as published.
+        if (networkState() == QLatin1String("connected"))
+            setNetworkInfo(QStringLiteral("Beacon published on %1 (anonymity: %2)")
+                               .arg(roomCode(), m_nodeOwnedElsewhere ? QStringLiteral("set by another module") : anonymityLevel())
+                           + networkNote());
+        if (kind == SendEvent::Sent)
+            m_sentHashes.remove(hash);
+        break;
+    case SendEvent::NotStored:
+        // Propagated but not stored: fine for a beacon.
+        m_sentHashes.remove(hash);
+        break;
+    case SendEvent::Failed:
+        m_sentHashes.remove(hash);
+        sendFailed(error, true);
+        break;
+    }
+}
+
+void PresenceUiBackend::rememberSent(const QString& hash)
+{
+    m_sentHashes.insert(hash);
+    m_sentOrder.enqueue(hash);
+    while (m_sentOrder.size() > kSentHashesMax)
+        m_sentHashes.remove(m_sentOrder.dequeue());
+    const auto it = m_earlyEvents.find(hash);
+    if (it == m_earlyEvents.end())
+        return;
+    const EarlyEvents e = it.value();
+    m_earlyEvents.erase(it);
+    m_earlyOrder.removeOne(hash);
+    netLog("%d send event(s) for %s arrived before the send reply", int(e.kinds.size()), qPrintable(hash.left(12)));
+    for (SendEvent k : e.kinds)
+        if (m_sentHashes.contains(hash))
+            sendEvent(hash, k, e.error);
+}
+
+void PresenceUiBackend::sendFailed(const QString& reason, bool final)
+{
+    if (networkState() == QLatin1String("offline"))
+        return;
+    const QString r = sentence(reason, 120);
+    QString msg = final ? QStringLiteral("Send failed: %1").arg(r)
+                        : QStringLiteral("The node did not take the beacon yet: %1 Trying again.").arg(r);
+    // On logos.test every send needs an RLN proof. Say so once the send has
+    // really failed, or when the reason is about RLN, and not for the
+    // refusals of a node that is still warming up.
+    static const QRegularExpression rlnWords(QStringLiteral("rln|rate.?limit|proof|membership"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    if (preset() == QLatin1String("logos.test") && (final || reason.contains(rlnWords)))
+        msg += QStringLiteral(" logos.test needs an RLN membership to send and logos.dev does not."
+                              " Switch the preset to logos.dev and restart Basecamp to use it.");
+    setNetworkInfo(msg + networkNote());
+}
+
 void PresenceUiBackend::connectNetwork()
 {
-    if (networkState() != QLatin1String("offline"))
+    const QString state = networkState();
+    if (state == QLatin1String("starting") || state == QLatin1String("connected"))
         return;
+    if (state == QLatin1String("error"))
+        teardownNetwork();  // Connect after an error starts over
     if (!networkWanted()) {
         setRadioMode(radioMode() == QLatin1String("sim") ? QStringLiteral("both") : QStringLiteral("network"));
-        QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("radioMode"), radioMode());
+        openSettings()->setValue(QStringLiteral("radioMode"), radioMode());
     }
     setNet(QStringLiteral("starting"), QStringLiteral("Starting the delivery node on %1...").arg(preset()));
     const int gen = ++m_netGen;
@@ -674,29 +982,39 @@ void PresenceUiBackend::connectNetwork()
             setNet(QStringLiteral("error"), detail);
             return;
         }
-        subscribeRoom();
-    });
-    QTimer::singleShot(10000, &m_tick, [this, gen]() {
-        if (gen == m_netGen && networkState() == QLatin1String("starting"))
-            setNet(QStringLiteral("error"),
-                   QStringLiteral("The delivery module is not responding. Is delivery_module installed and loaded?"));
+        subscribeRoom(kSubscribeAttempts);
     });
 }
 
-void PresenceUiBackend::subscribeRoom()
+void PresenceUiBackend::subscribeRoom(int attemptsLeft)
 {
     const int gen = m_netGen;
-    modules().delivery_module.subscribeAsync(topic(), [this, gen](LogosResult r) {
+    modules().delivery_module.subscribeAsync(topic(), [this, gen, attemptsLeft](LogosResult r) {
         if (gen != m_netGen)
             return;
+        if (!r.success && attemptsLeft > 1) {
+            // A node that has just started can still refuse; try again shortly.
+            QTimer::singleShot(kRetryMs, &m_tick, [this, gen, attemptsLeft]() {
+                if (gen == m_netGen)
+                    subscribeRoom(attemptsLeft - 1);
+            });
+            return;
+        }
         if (!r.success) {
-            setNet(QStringLiteral("error"), QStringLiteral("Could not subscribe to the room: %1").arg(r.getError()));
+            // The node may have stopped since it was set up: the next Connect
+            // runs the whole setup again.
+            m_deliveryReady = false;
+            netLog("subscribe failed: %s", qPrintable(r.getError()));
+            setNet(QStringLiteral("error"), QStringLiteral("Could not subscribe to the room: %1").arg(sentence(r.getError())) + networkNote());
             return;
         }
         m_subscribed = true;
+        netLog("subscribed to room %s; anonymity level %s", qPrintable(roomCode()),
+               m_nodeOwnedElsewhere ? "set by the module that created the node" : qPrintable(anonymityLevel()));
         setNet(QStringLiteral("connected"),
                QStringLiteral("Subscribed to room \"%1\". Anonymity level: %2.")
-                   .arg(roomCode(), m_nodeOwnedElsewhere ? QStringLiteral("set by the module that created the node") : anonymityLevel()));
+                   .arg(roomCode(), m_nodeOwnedElsewhere ? QStringLiteral("set by the module that created the node") : anonymityLevel())
+               + networkNote());
         m_lastPublishedEpoch = -1;
         publishBeacon();
         m_heartbeat.start();
@@ -711,6 +1029,10 @@ void PresenceUiBackend::teardownNetwork()
         modules().delivery_module.unsubscribeAsync(topic(), [](LogosResult) {});
     m_subscribed = false;
     m_ownPayloadHashes.clear();
+    m_sentHashes.clear();
+    m_sentOrder.clear();
+    m_earlyEvents.clear();
+    m_earlyOrder.clear();
     setNet(QStringLiteral("offline"), QString());
 }
 
@@ -723,7 +1045,7 @@ void PresenceUiBackend::disconnectNetwork()
         setRadioMode(QStringLiteral("sim"));
     else if (radioMode() == QLatin1String("both"))
         setRadioMode(QStringLiteral("sim"));
-    QSettings(kSettingsOrg, kSettingsApp).setValue(QStringLiteral("radioMode"), radioMode());
+    openSettings()->setValue(QStringLiteral("radioMode"), radioMode());
     rebuildRoom();
     updateStatus();
 }
@@ -759,7 +1081,30 @@ void PresenceUiBackend::publishBeacon()
         own.push_back(ob);
     }
     ingest(own);
-    modules().delivery_module.sendAsync(topic(), payload, [](LogosResult) {});
+    sendBeacon(payload, kSendAttempts);
+}
+
+void PresenceUiBackend::sendBeacon(const QByteArray& payload, int attemptsLeft)
+{
+    const int gen = m_netGen;
+    const qint64 epoch = m_lastPublishedEpoch;
+    modules().delivery_module.sendAsync(topic(), payload, [this, gen, epoch, payload, attemptsLeft](LogosResult r) {
+        if (gen != m_netGen)
+            return;
+        if (!r.success) {
+            // Refused outright (e.g. not connected yet): no event follows, and
+            // the node does not retry. A node that has just started often has
+            // no peers for a few seconds, so try the same beacon again.
+            sendFailed(r.getError(), attemptsLeft <= 1);
+            if (attemptsLeft > 1)
+                QTimer::singleShot(kRetryMs, &m_tick, [this, gen, epoch, payload, attemptsLeft]() {
+                    if (gen == m_netGen && m_subscribed && epoch == m_lastPublishedEpoch)
+                        sendBeacon(payload, attemptsLeft - 1);
+                });
+            return;
+        }
+        rememberSent(r.value.toString());
+    });
 }
 
 void PresenceUiBackend::handleNetworkMessage(const QByteArray& payload)
